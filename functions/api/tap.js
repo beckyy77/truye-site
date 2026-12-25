@@ -17,8 +17,25 @@ const PAGES = {
     "/measurements/", "/mens-traditional-wear/", "/wedding/"],
   "truye.me": ["/"],
 };
-const CHANNELS = ["whatsapp", "telegram", "phone", "copy-number"];
-const BOTS = /bot|crawl|spider|headless|preview/i;
+const CHANNELS = ["whatsapp", "telegram", "phone", "copy-number", "review", "receipt"];
+const BOTS = /(?<!cu)bot|crawl|spider|headless|preview/i; // CUBOT is a phone brand
+const MAX_BODY = 300;
+const PER_MINUTE = 10;  // taps per visitor
+const PER_DAY = 500;    // most one row can reach in a day, whoever sends it
+
+/* Per-visitor limit. Addresses live only in this server's memory, are cleared
+   every minute and are never saved. Each server keeps its own list, so this
+   slows a script down; PER_DAY is the hard stop for the totals. */
+let windowStart = 0;
+const seen = new Map();
+function tooMany(ip) {
+  const now = Date.now();
+  if (now - windowStart > 60e3 || seen.size > 5000) { seen.clear(); windowStart = now; }
+  const n = (seen.get(ip) || 0) + 1;
+  seen.set(ip, n);
+  return n > PER_MINUTE;
+}
+
 const done = () => new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
 
 export async function onRequestPost({ request, env }) {
@@ -28,9 +45,14 @@ export async function onRequestPost({ request, env }) {
     if (!env.TAPS || !Object.hasOwn(PAGES, site)) return done(); // previews are not counted
     if (request.headers.get("Origin") !== `https://${host}`) return done();
     if (BOTS.test(request.headers.get("User-Agent") || "bot")) return done();
-    if (Number(request.headers.get("Content-Length") || 0) > 300) return done();
+    if (Number(request.headers.get("Content-Length") || 0) > MAX_BODY) return done();
+    if (tooMany(request.headers.get("CF-Connecting-IP") || "unknown")) return done();
 
-    const { channel, page } = JSON.parse(await request.text());
+    const body = await request.text();
+    if (body.length > MAX_BODY) return done();
+    let tap;
+    try { tap = JSON.parse(body); } catch { return done(); } // junk, not a fault
+    const { channel, page } = tap || {};
     if (!CHANNELS.includes(channel)) return done();
     const path = String(page).replace(/index\.html$/, "").replace(/([^/])$/, "$1/");
     const known = PAGES[site].includes(path) ? path : "other";
@@ -38,8 +60,11 @@ export async function onRequestPost({ request, env }) {
 
     await env.TAPS.prepare(
       `INSERT INTO taps (day, site, page, channel, count) VALUES (?, ?, ?, ?, 1)
-       ON CONFLICT (day, site, page, channel) DO UPDATE SET count = count + 1`
-    ).bind(day, site, known, channel).run();
-  } catch (e) { /* a counting problem must never affect the visitor */ }
+       ON CONFLICT (day, site, page, channel) DO UPDATE SET count = count + 1
+       WHERE count < ?`
+    ).bind(day, site, known, channel, PER_DAY).run();
+  } catch (e) { // never affects the visitor; the name alone shows up in the logs
+    console.error("tap counter:", (e && e.name) || "error");
+  }
   return done();
 }

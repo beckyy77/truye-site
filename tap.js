@@ -21,12 +21,20 @@
   }
 
   document.addEventListener("click", function (e) {
-    var a = e.target.closest && e.target.closest("a[href]");
-    var channel = a && channelOf(a.href);
+    // data-tap="..." names a button that is not an ordinary contact link
+    var el = e.target.closest && e.target.closest("[data-tap], a[href]");
+    var channel = el && (el.getAttribute("data-tap") || channelOf(el.href));
     if (channel) count(channel);
   }, true);
 
+  // Only our own contact numbers count, not e.g. a bank account number
   document.addEventListener("copy", function () {
-    if (/\+?\d[\d\s\-()]{7,}/.test(String(window.getSelection() || ""))) count("copy-number");
+    var copied = String(window.getSelection() || "").replace(/\D/g, "");
+    var ours = Array.from(document.querySelectorAll('a[href^="tel:"], a[href^="https://wa.me/"]'))
+      .some(function (a) {
+        var number = a.getAttribute("href").split("?")[0].replace(/\D/g, "").slice(-9);
+        return number.length === 9 && copied.indexOf(number) !== -1;
+      });
+    if (ours) count("copy-number");
   });
 })();
